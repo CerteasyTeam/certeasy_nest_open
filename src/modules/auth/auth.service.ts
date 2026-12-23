@@ -526,7 +526,7 @@ export class AuthService {
       // 下发重置链接
       const appDomain = this.configService.get('app.domain');
       // 构建token记录
-      const token = cryptoMd5(Date.now() + cryptoMd5(user.email));
+      const token = crypto.randomBytes(32).toString('hex');
       // 重置链接
       const resetLink = `https://${appDomain}/reset-passwd?token=${token}&email=${user.email}`;
 
