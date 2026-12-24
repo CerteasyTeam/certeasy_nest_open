@@ -748,6 +748,7 @@ export class CertificateProcessor {
           // DNS AUTH 需要加载用户的DNS serverId 内容
           const dnsInfo = await this.dnsService.getDnsInfo(
             certificate.dnsServerId,
+            certificate.userId,
           );
           const { configJson } = await this.dnsService.getDnsProviderInfo(
             dnsInfo.providerId,

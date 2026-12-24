@@ -1,3 +1,4 @@
+import { applySafeOrderBy } from '@app/common';
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
@@ -84,6 +85,7 @@ export class NotificationService {
             .leftJoinAndSelect('nc.provider', 'np')
             .where({
               id: In(channelIds),
+              userId: user.id,
             })
             .select(
               'nc.id,nc.name,np.name as providerName,np.logo as providerLogo',
@@ -113,9 +115,23 @@ export class NotificationService {
         notificationId: id,
       });
     if (notificationConfig) {
-      // 直接更新
+      // 直接更新（仅允许绑定当前用户自己的渠道）
       if (data?.associatedChannelIds) {
-        notificationConfig.channelIds = data?.associatedChannelIds;
+        const channelIds = [
+          ...new Set(
+            Array.isArray(data.associatedChannelIds)
+              ? data.associatedChannelIds
+              : [],
+          ),
+        ];
+        const ownedChannels = await this.notificationChannelRepository.find({
+          where: { id: In(channelIds), userId: user.id },
+          select: ['id'],
+        });
+        if (ownedChannels.length !== channelIds.length) {
+          throw new BadRequestException('通知渠道数据不存在');
+        }
+        notificationConfig.channelIds = channelIds;
       }
       // 特殊处理下
       if (data.notificationEnabled >= 0) {
@@ -149,7 +165,7 @@ export class NotificationService {
     // 关键词筛选
     if (keyword) {
       queryBuilder.andWhere(
-        `nc.name LIKE :keyword or nc.alias LIKE :keyword or np.name LIKE :keyword`,
+        `(nc.name LIKE :keyword OR nc.alias LIKE :keyword OR np.name LIKE :keyword)`,
         {
           keyword: `%${keyword}%`,
         },
@@ -157,12 +173,14 @@ export class NotificationService {
     }
     // 排序筛选
     if (sortBy && sortOrder) {
-      queryBuilder.addOrderBy(`nc.${sortBy}`, sortOrder);
+      applySafeOrderBy(queryBuilder, 'nc', sortBy, sortOrder);
     }
     const [records, total] = await queryBuilder
       .offset((pageNum - 1) * pageSize)
       .limit(pageSize)
       .getManyAndCount();
+    // 列表不返回渠道配置密钥
+    records.forEach((item) => delete item.accessJson);
     return {
       total,
       records,
@@ -240,7 +258,6 @@ export class NotificationService {
     id: number,
     data: NotificationChannelDto,
   ) {
-    console.log('data', data);
     const info = await this.notificationChannelRepository.findOneBy({
       id,
       userId: user.id,
@@ -249,7 +266,6 @@ export class NotificationService {
       const updateEntity = plainToInstance(NotificationChannelEntity, data, {
         excludeExtraneousValues: true,
       });
-      console.log('updateEntity', updateEntity);
       return await this.notificationChannelRepository.update(id, updateEntity);
     }
     throw new BadRequestException('未找到渠道信息数据');
@@ -278,9 +294,11 @@ export class NotificationService {
    * @param query
    */
   async listProvider(query: BaseQueryInput) {
+    const pageNum = Math.max(Number(query.pageNum) || 1, 1);
+    const pageSize = Math.min(Math.max(Number(query.pageSize) || 10, 1), 100);
     return await this.notificationProviderRepository.find({
-      skip: query.pageNum,
-      take: query.pageSize,
+      skip: (pageNum - 1) * pageSize,
+      take: pageSize,
     });
   }
 
@@ -337,6 +355,7 @@ export class NotificationService {
       pushNotificationChannelList = pushNotificationChannelList.concat(
         await this.notificationChannelRepository.findBy({
           id: In(notificationConfig.channelIds),
+          userId: user.id,
         }),
       );
     }

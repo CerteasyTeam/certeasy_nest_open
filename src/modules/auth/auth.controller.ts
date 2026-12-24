@@ -15,6 +15,7 @@ import {
   BaseApiErrorResponse,
   EmptyResponseType,
   IgnoreLogging,
+  IP,
   Public,
   SwaggerBaseApiResponse,
 } from '@app/common';
@@ -93,8 +94,11 @@ export class AuthController {
     type: BaseApiErrorResponse,
   })
   @HttpCode(HttpStatus.OK)
-  async signin(@Body() data: SigninDto): Promise<SigninOutputDto> {
-    return await this.authService.signin(data);
+  async signin(
+    @Body() data: SigninDto,
+    @IP() ip: string,
+  ): Promise<SigninOutputDto> {
+    return await this.authService.signin(data, ip);
   }
 
   @Post('signup')
@@ -130,8 +134,11 @@ export class AuthController {
   @ApiOperation({
     summary: '发送重置邮件',
   })
-  async sendResetEMail(@Body() data: SendResetPasswdInputDto) {
-    return await this.authService.sendResetEMail(data);
+  async sendResetEMail(
+    @Body() data: SendResetPasswdInputDto,
+    @IP() ip: string,
+  ) {
+    return await this.authService.sendResetEMail(data, ip);
   }
 
   @Post('reset/password')
@@ -140,7 +147,7 @@ export class AuthController {
     summary: '重置密码',
   })
   @HttpCode(HttpStatus.OK)
-  async resetPasswd(@Body() data: ResetPasswdInputDto) {
-    return await this.authService.resetPasswd(data);
+  async resetPasswd(@Body() data: ResetPasswdInputDto, @IP() ip: string) {
+    return await this.authService.resetPasswd(data, ip);
   }
 }

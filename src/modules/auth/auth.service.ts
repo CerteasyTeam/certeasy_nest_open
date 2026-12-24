@@ -3,6 +3,8 @@ import {
   Inject,
   Logger,
   BadRequestException,
+  HttpException,
+  HttpStatus,
   Body,
 } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
@@ -24,10 +26,11 @@ import { UserService } from '../user/user.service';
 // share
 import { ValidationService, WechatService } from '@app/share';
 // @app/utils
-import { bcryptCompare, cryptoMd5, randomString } from '@app/utils';
+import { bcryptCompare, randomString } from '@app/utils';
 // @app/common
 import {
   AppException,
+  consumeRateLimit,
   DATE_FORMAT,
   GLOBAL_CACHE_PREFIX,
   USER_CACHE_PREFIX,
@@ -35,9 +38,14 @@ import {
 import { HttpService } from '@nestjs/axios';
 // tools
 import * as dayjs from 'dayjs';
+import * as crypto from 'crypto';
 import { ISendMailOptions, MailerService } from '@nestjs-modules/mailer';
 import { AxiosRequestConfig } from 'axios';
 import * as _ from 'lodash';
+
+const FIFTEEN_MINUTES = 15 * 60 * 1e3;
+const RESET_MAIL_COOLDOWN_MS = 60 * 1e3;
+const RESET_TOKEN_TTL_MS = 30 * 60 * 1e3;
 
 @Injectable()
 export class AuthService {
@@ -137,7 +145,6 @@ export class AuthService {
         .toPromise();
       // 请求正常
       if (response && response?.status == 200) {
-        console.log(' response.data', response.data);
         return response.data;
       }
       new Error('provider request failed.');
@@ -161,11 +168,23 @@ export class AuthService {
       if (app === 'github') {
         // 读取配置内容
         const clientId = this.configService.get('third.github_client_id');
-        url = `https://github.com/login/oauth/authorize?client_id=${clientId}&sate=${Date.now()}&scope=user&redirect_uri=${redirectUri}`;
+        const state = crypto.randomBytes(16).toString('hex');
+        await this.cacheManager.set(
+          USER_CACHE_PREFIX + `oauth:state:${state}`,
+          'github',
+          5 * 60 * 1e3,
+        );
+        url = `https://github.com/login/oauth/authorize?client_id=${clientId}&state=${state}&scope=user&redirect_uri=${redirectUri}`;
       } else if (app === 'qq') {
         // 读取配置内容
         const clientId = this.configService.get('third.qq_client_id');
-        url = `https://graph.qq.com/oauth2.0/authorize?response_type=code&client_id=${clientId}&state=${Date.now()}&scope=get_user_info&redirect_uri=${redirectUri}`;
+        const state = crypto.randomBytes(16).toString('hex');
+        await this.cacheManager.set(
+          USER_CACHE_PREFIX + `oauth:state:${state}`,
+          'qq',
+          5 * 60 * 1e3,
+        );
+        url = `https://graph.qq.com/oauth2.0/authorize?response_type=code&client_id=${clientId}&state=${state}&scope=get_user_info&redirect_uri=${redirectUri}`;
       } else if (app === 'wechat') {
         // TODO 微信登录流程如下
         // 1.标记一个scene_key 到redis / 5分钟失效
@@ -401,6 +420,14 @@ export class AuthService {
     if (!['github', 'qq', 'wechat'].includes(app)) {
       throw new BadRequestException('app not allowed');
     }
+    if (app === 'github' || app === 'qq') {
+      const stateKey = USER_CACHE_PREFIX + `oauth:state:${data?.state}`;
+      const stateApp = await this.cacheManager.get<string>(stateKey);
+      if (!stateApp || stateApp !== app) {
+        throw new BadRequestException('授权状态校验失败，请重新发起登录');
+      }
+      await this.cacheManager.del(stateKey);
+    }
     // 用户数据
     let user: any;
     // 按应用处理
@@ -455,10 +482,31 @@ export class AuthService {
    * 用户登录
    * @param signinDto
    */
-  async signin(@Body() signinDto: SigninDto) {
+  async signin(@Body() signinDto: SigninDto, ip?: string) {
+    const email = String(signinDto?.email || '')
+      .trim()
+      .toLowerCase();
+    await consumeRateLimit(
+      this.cacheManager,
+      'signin-ip',
+      ip,
+      30,
+      FIFTEEN_MINUTES,
+    );
+    await consumeRateLimit(
+      this.cacheManager,
+      'signin-email',
+      email,
+      15,
+      FIFTEEN_MINUTES,
+    );
     // 1.校验用户信息 & 校验密码
     const user = await this.userService.getUserByMail(signinDto.email);
-    if (user && bcryptCompare(signinDto.passwd, user.passwd)) {
+    if (
+      user &&
+      user.status === 1 &&
+      bcryptCompare(signinDto.passwd, user.passwd)
+    ) {
       return await this.userSign(user);
     }
     throw new BadRequestException('邮箱或密码输入错误');
@@ -520,15 +568,44 @@ export class AuthService {
    * 发送重置密码邮件
    * @param data
    */
-  async sendResetEMail(data: SendResetPasswdInputDto) {
-    const user = await this.userService.getUserByMail(data?.email);
+  async sendResetEMail(data: SendResetPasswdInputDto, ip?: string) {
+    const email = String(data?.email || '')
+      .trim()
+      .toLowerCase();
+    // 按 IP 与邮箱双重限流，防止邮件轰炸与令牌爆破
+    await consumeRateLimit(
+      this.cacheManager,
+      'reset-mail-ip',
+      ip,
+      20,
+      FIFTEEN_MINUTES,
+    );
+    await consumeRateLimit(
+      this.cacheManager,
+      'reset-mail-email',
+      email,
+      5,
+      FIFTEEN_MINUTES,
+    );
+    const cooldownKey = USER_CACHE_PREFIX + `reset-cooldown:${email}`;
+    if (await this.cacheManager.get(cooldownKey)) {
+      throw new HttpException(
+        '重置邮件发送过于频繁，请稍后再试',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    await this.cacheManager.set(cooldownKey, 1, RESET_MAIL_COOLDOWN_MS);
+
+    const user = await this.userService.getUserByMail(
+      String(data?.email || '').trim(),
+    );
     if (user?.id) {
       // 下发重置链接
       const appDomain = this.configService.get('app.domain');
-      // 构建token记录
+      // 构建token记录：256 位随机值，不可由时间或邮箱推导
       const token = crypto.randomBytes(32).toString('hex');
       // 重置链接
-      const resetLink = `https://${appDomain}/reset-passwd?token=${token}&email=${user.email}`;
+      const resetLink = `https://${appDomain}/reset-passwd?token=${token}&email=${encodeURIComponent(user.email)}`;
 
       try {
         const date = dayjs().format('YYYY年MM月DD日');
@@ -565,56 +642,108 @@ export class AuthService {
           },
         };
         await this.mailerService.sendMail(sendMailOptions);
-        // 发送成功，标记token
+        // 发送成功，标记token，并使该邮箱更早的令牌失效
         await this.cacheManager.set(
           USER_CACHE_PREFIX + `reset:${token}`,
           user,
-          30 * 60 * 1e3,
+          RESET_TOKEN_TTL_MS,
         );
-        return '';
+        await this.cacheManager.set(
+          USER_CACHE_PREFIX + `reset:latest:${email}`,
+          token,
+          RESET_TOKEN_TTL_MS,
+        );
       } catch (error) {
-        Logger.error(error, 'commSendEmail');
+        await this.cacheManager.del(cooldownKey);
+        this.logger.error('sendResetEMail error:' + error.message);
         throw new BadRequestException('邮件发送错误，请稍后再试');
       }
     }
-    throw new BadRequestException('邮箱账号信息不存在');
+    // 不区分邮箱是否存在，避免账号枚举
+    return '';
+  }
+
+  private safeTokenEqual(a: string, b: string): boolean {
+    if (!a || !b) return false;
+    const bufA = Buffer.from(String(a), 'utf8');
+    const bufB = Buffer.from(String(b), 'utf8');
+    return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
   }
 
   /**
    * 执行重置密码
    * @param data
    */
-  async resetPasswd(data: ResetPasswdInputDto) {
-    // 读取token数据
-    const resetUser: UserInfoDto = await this.cacheManager.get(
-      USER_CACHE_PREFIX + `reset:${data.token}`,
+  async resetPasswd(data: ResetPasswdInputDto, ip?: string) {
+    const email = String(data?.email || '')
+      .trim()
+      .toLowerCase();
+    const token = String(data?.token || '');
+    // 限制令牌与邮箱/IP 的尝试次数，防止爆破
+    await consumeRateLimit(
+      this.cacheManager,
+      'reset-passwd-ip',
+      ip,
+      30,
+      FIFTEEN_MINUTES,
     );
-    if (resetUser) {
-      // 查询用户并更改
-      const user = await this.userService.getUserByIdOrMail(
-        resetUser.id,
-        resetUser.email,
-      );
-      if (user && user.status === 1) {
-        const updateResult = await this.userService.updatePasswd(
-          user,
-          { passwd: data.passwd, newPasswd: data.passwd },
-          true,
-        );
-        // 删除记录
-        await this.cacheManager.del(USER_CACHE_PREFIX + `reset:${data.token}`);
-        // 下发重置链接
-        const appDomain = this.configService.get('app.domain');
-        // 重置链接
-        const signinLink = `https://${appDomain}/signin?resetPasswd=true`;
-        try {
-          const sendMailOptions: ISendMailOptions = {
-            to: user?.email,
-            subject: `CERTEASY 密码修改通知`,
-            template: 'notification.tmpl.ejs',
-            //内容部分都是自定义的
-            context: {
-              content: `<tr>
+    await consumeRateLimit(
+      this.cacheManager,
+      'reset-passwd-email',
+      email,
+      10,
+      FIFTEEN_MINUTES,
+    );
+    await consumeRateLimit(
+      this.cacheManager,
+      'reset-passwd-token',
+      token,
+      5,
+      FIFTEEN_MINUTES,
+    );
+    // 读取token数据并校验邮箱、最新令牌一致性
+    const resetUser: UserInfoDto = token
+      ? await this.cacheManager.get(USER_CACHE_PREFIX + `reset:${token}`)
+      : null;
+    const latestToken = email
+      ? await this.cacheManager.get<string>(
+          USER_CACHE_PREFIX + `reset:latest:${email}`,
+        )
+      : null;
+    if (
+      !resetUser ||
+      !this.safeTokenEqual(resetUser.email?.toLowerCase(), email) ||
+      !this.safeTokenEqual(token, latestToken)
+    ) {
+      throw new BadRequestException('校验数据失效，请重新获取重置邮件');
+    }
+    // 查询用户并更改
+    const user = await this.userService.getUserByIdOrMail(
+      resetUser.id,
+      resetUser.email,
+    );
+    if (!user || user.status !== 1) {
+      throw new BadRequestException('用户异常，请联系客服进行处理');
+    }
+    const updateResult = await this.userService.updatePasswd(
+      user,
+      { passwd: data.passwd, newPasswd: data.passwd },
+      true,
+    );
+    // 删除令牌，防止重复使用
+    await this.cacheManager.del(USER_CACHE_PREFIX + `reset:${token}`);
+    await this.cacheManager.del(USER_CACHE_PREFIX + `reset:latest:${email}`);
+    // 下发密码修改通知
+    const appDomain = this.configService.get('app.domain');
+    const signinLink = `https://${appDomain}/signin?resetPasswd=true`;
+    try {
+      const sendMailOptions: ISendMailOptions = {
+        to: user?.email,
+        subject: `CERTEASY 密码修改通知`,
+        template: 'notification.tmpl.ejs',
+        //内容部分都是自定义的
+        context: {
+          content: `<tr>
     <td style="padding: 20px 7.5% 0;">
       您的账号 ${user.email} 与<b style="color: #333;"> ${dayjs().format(DATE_FORMAT)} </b> 成功修改密码。
     </td>
@@ -624,17 +753,12 @@ export class AuthService {
     如非您本人操作，请尽快 <a href="${signinLink}" style="color:#006eff;" target="_blank">找回密码</a>。
   </td>
   </tr>`,
-            },
-          };
-          await this.mailerService.sendMail(sendMailOptions);
-        } catch (err) {
-          this.logger.error('sendMailOptions error:' + err.message);
-        }
-        // TODO 下发修改成功通知
-        return updateResult;
-      }
-      throw new BadRequestException('用户异常，请联系客服进行处理');
+        },
+      };
+      await this.mailerService.sendMail(sendMailOptions);
+    } catch (err) {
+      this.logger.error('sendMailOptions error:' + err.message);
     }
-    throw new BadRequestException('校验数据失效，请重新获取重置邮件');
+    return updateResult;
   }
 }

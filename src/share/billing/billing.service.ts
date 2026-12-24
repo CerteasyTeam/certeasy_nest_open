@@ -147,6 +147,9 @@ export class BillingService {
           id: userId,
         },
       );
+      if (!userCoin || parseFloat(userCoin.coin + '') < fee) {
+        throw new Error('用户余额不足，无法扣费');
+      }
       // 检查用户余额是否要提示了
       await this.checkUserCoinNotification(user, userCoin);
       this.logger.debug(`userCoin info => ${JSON.stringify(userCoin)}`);
@@ -179,7 +182,7 @@ export class BillingService {
    */
   private async checkUserCoinNotification(user: any, userCoin: any) {
     const lastThreshold = await this.cacheManager.get(
-      NOTIFICATION_CACHE_PREFIX + `threshold:${user.email}`,
+      NOTIFICATION_CACHE_PREFIX + `lock:${user.email}`,
     );
     // 如果限制了就先不发
     if (lastThreshold) return;

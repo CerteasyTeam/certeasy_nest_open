@@ -10,8 +10,8 @@ COPY package*.json .
 # 设置镜像源
 #RUN npm config set registry https://registry.npmmirror.com/
 
-# 安装依赖
-RUN npm install
+# 安装依赖（按 package-lock.json 精确还原）
+RUN npm ci
 
 # 全复制
 COPY . .
@@ -54,7 +54,7 @@ RUN mkdir -p .certeasy/{certificates,challenge}
 #RUN npm config set registry https://registry.npmmirror.com/
 
 # 安装生产依赖
-RUN npm install --prefer-offline --omit=dev
+RUN npm ci --omit=dev
 
 # 安装PM2
 RUN npm install pm2 -g

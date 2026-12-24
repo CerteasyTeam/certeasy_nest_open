@@ -10,3 +10,5 @@ export * from './middlewares';
 export * from './pipes';
 export * from './strategies';
 export * from './validates';
+export * from './utils/safe-query';
+export * from './utils/rate-limit';

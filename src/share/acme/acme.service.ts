@@ -66,12 +66,9 @@ export class AcmeService {
         scopes: ['https://www.googleapis.com/auth/cloud-platform'],
       });
 
-      console.log('auth', auth);
-
       const client = await auth.getClient();
       const accessToken = await client.getAccessToken();
 
-      this.logger.log('Google Access Token:', accessToken.token);
       return accessToken.token;
     } else {
       // 读取配置

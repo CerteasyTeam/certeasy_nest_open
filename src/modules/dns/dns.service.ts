@@ -1,3 +1,4 @@
+import { applySafeOrderBy } from '@app/common';
 import {
   Injectable,
   Inject,
@@ -70,7 +71,7 @@ export class DnsService {
       .select('dp');
     // 排序筛选
     if (sortBy && sortOrder) {
-      queryBuilder.addOrderBy(`dp.${sortBy}`, sortOrder);
+      applySafeOrderBy(queryBuilder, 'dp', sortBy, sortOrder);
     }
     const [list, total] = await queryBuilder
       .offset((pageNum - 1) * pageSize)
@@ -101,18 +102,20 @@ export class DnsService {
 
     // 关键词筛选
     if (keyword) {
-      queryBuilder.andWhere(`d.name LIKE :keyword or d.alias LIKE :keyword`, {
+      queryBuilder.andWhere(`(d.name LIKE :keyword OR d.alias LIKE :keyword)`, {
         keyword: `%${keyword}%`,
       });
     }
     // 排序筛选
     if (sortBy && sortOrder) {
-      queryBuilder.addOrderBy(`d.${sortBy}`, sortOrder);
+      applySafeOrderBy(queryBuilder, 'd', sortBy, sortOrder);
     }
     const [list, total] = await queryBuilder
       .offset((pageNum - 1) * pageSize)
       .limit(pageSize)
       .getManyAndCount();
+    // 列表不返回授权密钥
+    list.forEach((item) => delete item.accessJson);
     return {
       total,
       records: list,
@@ -218,10 +221,11 @@ export class DnsService {
    * 获取dns配置
    * @param id
    */
-  async getDnsInfo(id: number) {
+  async getDnsInfo(id: number, userId?: number) {
     // TODO 根据provide进行数据请求
     const dnsInfo = await this.dnsRepository.findOneBy({
       id,
+      ...(userId ? { userId } : {}),
     });
     if (dnsInfo) {
       return dnsInfo;
@@ -251,7 +255,6 @@ export class DnsService {
       const updateEntity = plainToInstance(DnsEntity, data, {
         excludeExtraneousValues: true,
       });
-      console.log('updateEntity', updateEntity);
       return await this.dnsRepository.update(info.id, updateEntity);
     }
     throw new BadRequestException('未找到该DNS授权数据');
@@ -312,7 +315,7 @@ export class DnsService {
     let accessSecret = null;
     // TODO 根据provide进行数据请求
     if (providerServerId) {
-      const dnsInfo = await this.getDnsInfo(providerServerId);
+      const dnsInfo = await this.getDnsInfo(providerServerId, user.id);
       // TODO 必要校验accessJson 是否正确，走第三方接口
       const { configJson } = await this.getDnsProviderInfo(dnsInfo.providerId);
       // 解构取得值数据

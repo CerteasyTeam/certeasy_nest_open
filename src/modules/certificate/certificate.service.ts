@@ -1,3 +1,4 @@
+import { applySafeOrderBy } from '@app/common';
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -131,6 +132,10 @@ export class CertificateService {
   async create(user: IUserPayload, data: CreateCertificateDto) {
     // 处理accessJson数据
     const { dnsServerAccessJson, dnsProviderId } = data;
+    // 校验指定DNS授权归属当前用户
+    if (data.dnsServerId) {
+      await this.dnsService.getDnsInfo(data.dnsServerId, user.id);
+    }
     // 有provider 没有 dnsServer 就是新增
     if (
       dnsProviderId &&
@@ -255,7 +260,7 @@ export class CertificateService {
     // 关键词筛选
     if (keyword) {
       queryBuilder.andWhere(
-        `c.name LIKE :keyword or c.alias LIKE :keyword or c.domains LIKE :keyword`,
+        `(c.name LIKE :keyword OR c.alias LIKE :keyword OR c.domains LIKE :keyword)`,
         {
           keyword: `%${keyword}%`,
         },
@@ -263,7 +268,7 @@ export class CertificateService {
     }
     // 排序筛选
     if (sortBy && sortOrder) {
-      queryBuilder.addOrderBy(`c.${sortBy}`, sortOrder);
+      applySafeOrderBy(queryBuilder, 'c', sortBy, sortOrder);
     }
     const [list, total] = await queryBuilder
       .offset((pageNum - 1) * pageSize)
@@ -421,7 +426,7 @@ export class CertificateService {
     // 关键词筛选
     if (keyword) {
       queryBuilder.andWhere(
-        `c.name LIKE :keyword or c.alias LIKE :keyword or c.domains LIKE :keyword`,
+        `(c.name LIKE :keyword OR c.alias LIKE :keyword OR c.domains LIKE :keyword)`,
         {
           keyword: `%${keyword}%`,
         },
@@ -429,7 +434,7 @@ export class CertificateService {
     }
     // 排序筛选
     if (sortBy && sortOrder) {
-      queryBuilder.addOrderBy(`cv.${sortBy}`, sortOrder);
+      applySafeOrderBy(queryBuilder, 'cv', sortBy, sortOrder);
     }
     const [list, total] = await queryBuilder
       .offset((pageNum - 1) * pageSize)
@@ -466,7 +471,7 @@ export class CertificateService {
       .select();
     // 排序筛选
     if (sortBy && sortOrder) {
-      queryBuilder.addOrderBy(`cv.${sortBy}`, sortOrder);
+      applySafeOrderBy(queryBuilder, 'cv', sortBy, sortOrder);
     }
     const [list, total] = await queryBuilder
       .offset((pageNum - 1) * pageSize)
@@ -489,8 +494,9 @@ export class CertificateService {
     certificateId: number,
     query: QueueCertificateVersionDto,
   ) {
+    await this.info(user, certificateId);
     return await this.cloudService.loadAssociatedForCertificate(
-      { id: certificateId },
+      { id: certificateId, userId: user.id },
       true,
       query,
     );
@@ -650,6 +656,7 @@ export class CertificateService {
           'd.certificate',
         ])
         .getOne();
+      if (!version) throw new BadRequestException('证书版本不存在');
       // 读取证书信息
       const acmePath = this.configService.get<string>('acme.acme_path');
       const certificatePath = this.configService.get<string>(
@@ -698,8 +705,18 @@ export class CertificateService {
    */
   async versionRevoke(user: IUserPayload, id: number, vid: number) {
     // 获取证书
-    const certificate = await this.certificateRepository.findOneBy({ id });
+    const certificate = await this.certificateRepository.findOneBy({
+      id,
+      userId: user.id,
+    });
     if (!certificate)
+      throw new BadRequestException('你的证书数据有误，请检查输入参数是否正确');
+    // 校验版本归属当前证书
+    const version = await this.certificateVersionRepository.findOneBy({
+      id: vid,
+      certificateId: certificate.id,
+    });
+    if (!version)
       throw new BadRequestException('你的证书数据有误，请检查输入参数是否正确');
     // 获取证书账户
     const clientOptions = await this.getCertificateAcmeAccount(certificate);
@@ -741,6 +758,8 @@ export class CertificateService {
           },
         });
       this.logger.debug('latestValidVersion', latestValidVersion);
+      if (!latestValidVersion)
+        throw new BadRequestException('没有可用的证书版本，无法吊销');
       // 更新证书状态和激活id
       await this.updateCertificateById(certificate.id, {
         latestVersionId: latestValidVersion.id,

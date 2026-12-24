@@ -27,7 +27,6 @@ export class DnsEntity extends BaseEntity {
   @PrimaryGeneratedColumn({ type: 'int', name: 'id' })
   id: number;
 
-  @Expose()
   @Column({ type: 'int', name: 'user_id', comment: '所属用户' })
   userId: number;
 
