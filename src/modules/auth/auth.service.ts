@@ -91,7 +91,7 @@ export class AuthService {
       user = await this.signup({
         email: openid,
         passwd: randomString(12),
-        code: mockCode,
+        code: String(mockCode),
         invite: data?.invitation,
       });
     }
@@ -407,7 +407,7 @@ export class AuthService {
     return await this.signup({
       email,
       passwd: randomString(12),
-      code: mockCode,
+      code: String(mockCode),
     });
   }
 
