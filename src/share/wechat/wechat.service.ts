@@ -60,7 +60,6 @@ export class WechatService {
       );
       accessToken = access_token;
     }
-    console.log(`CACHE: ${APPID_CACHE_KEY}`, accessToken);
     return accessToken;
   }
 
@@ -88,8 +87,8 @@ export class WechatService {
         responseType: 'arraybuffer',
       },
     );
-    // 截取请求响应类型，是错误还是成功
-    const contentType = headers['content-type'];
+    // 截取请求响应类型，是错误还是成功（axios 1.8+ 头类型含 number）
+    const contentType = String(headers['content-type'] ?? '');
     if (contentType.includes('application/json')) {
       // 处理错误响应，转换为 JSON
       const errorData = JSON.parse(data.toString('utf-8'));

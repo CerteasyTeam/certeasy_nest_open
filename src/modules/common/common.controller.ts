@@ -10,7 +10,7 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiParam } from '@nestjs/swagger';
 // @app
-import { Public, BaseApiErrorResponse, IRequestUser } from '@app/common';
+import { Public, BaseApiErrorResponse, IRequestUser, IP } from '@app/common';
 // service
 import { CommonService } from './common.service';
 import { ValidationService } from '@app/share';
@@ -40,12 +40,17 @@ export class CommonController {
     type: BaseApiErrorResponse,
   })
   @HttpCode(HttpStatus.OK)
-  async email(@Body() body: EmailDto) {
+  async email(@Body() body: EmailDto, @IP() ip: string) {
     // 检查场景 signup / email 需要验证存在
     if (['signup', 'email'].includes(body?.scene)) {
       await this.userService.checkEmailExist(body.email);
     }
-    await this.validationService.send(body.scene || 'signup', body.email);
+    await this.validationService.send(
+      body.scene || 'signup',
+      body.email,
+      false,
+      ip,
+    );
     return body;
   }
 

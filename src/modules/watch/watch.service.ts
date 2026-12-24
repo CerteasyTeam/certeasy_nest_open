@@ -1,3 +1,4 @@
+import { applySafeOrderBy } from '@app/common';
 import {
   BadRequestException,
   Inject,
@@ -118,13 +119,13 @@ export class WatchService {
       ]);
     // 关键词筛选
     if (keyword) {
-      queryBuilder.andWhere(`w.name LIKE :keyword or w.alias LIKE :keyword`, {
+      queryBuilder.andWhere(`(w.name LIKE :keyword OR w.alias LIKE :keyword)`, {
         keyword: `%${keyword}%`,
       });
     }
     // 排序筛选
     if (sortBy && sortOrder) {
-      queryBuilder.addOrderBy(`w.${sortBy}`, sortOrder);
+      applySafeOrderBy(queryBuilder, 'w', sortBy, sortOrder);
     }
     const [list, total] = await queryBuilder
       .offset((pageNum - 1) * pageSize)
@@ -301,6 +302,7 @@ export class WatchService {
    * @param query
    */
   async listRecord(user: IUserPayload, id: number, query: any) {
+    await this.info(user, id);
     // 提取参数
     const { pageNum = 1, pageSize = 10, sortBy, sortOrder } = query;
     // createQueryBuilder
@@ -318,7 +320,7 @@ export class WatchService {
       ]);
     // 排序筛选
     if (sortBy && sortOrder) {
-      queryBuilder.addOrderBy(`wr.${sortBy}`, sortOrder);
+      applySafeOrderBy(queryBuilder, 'wr', sortBy, sortOrder);
     }
     const [list, total] = await queryBuilder
       .offset((pageNum - 1) * pageSize)
@@ -514,17 +516,17 @@ export class WatchService {
     await queryRunner.connect();
     await queryRunner.startTransaction();
     try {
-      // 1.删除监控
-      await queryRunner.manager.delete(WatchEntity, { id: info.id });
-      // 2.删除监控记录
-      await queryRunner.manager.delete(WatchRecordEntity, { watchId: info.id });
-      // 获取记录的证书列表ids
+      // 先获取记录的证书列表ids（删除记录后就无法再查询）
       const watchCertificateIds = await this.watchRecordRepository
         .find({
           where: { watchId: info.id },
           select: ['watchCertificateId'],
         })
         .then((record) => record.map((result) => result.watchCertificateId));
+      // 1.删除监控
+      await queryRunner.manager.delete(WatchEntity, { id: info.id });
+      // 2.删除监控记录
+      await queryRunner.manager.delete(WatchRecordEntity, { watchId: info.id });
       // 3.删除监控证书
       await queryRunner.manager.delete(WatchCertificateEntity, {
         id: In(_.uniq(watchCertificateIds)),

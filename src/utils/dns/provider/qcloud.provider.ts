@@ -8,7 +8,6 @@ export class QCloudDnsProvider extends IDnsProvider {
   private runtime: any;
   constructor(secretId, secretKey) {
     super(secretId, secretKey);
-    console.log('secretId, secretKey', secretId, secretKey);
     // 初始化客户端
     this.client = new CommonClient('dnspod.tencentcloudapi.com', '2021-03-23', {
       credential: {

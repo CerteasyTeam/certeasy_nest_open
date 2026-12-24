@@ -1,3 +1,4 @@
+import { applySafeOrderBy } from '@app/common';
 import {
   BadRequestException,
   Inject,
@@ -191,7 +192,6 @@ export class UserService {
       sortBy = 'createTime',
       sortOrder = 'DESC',
     } = query;
-    console.log('query', query);
     const queryBuilder = this.userCoinTransactionRepository
       .createQueryBuilder('uc')
       .where('uc.user_id = :userId', { userId: user.id })
@@ -212,7 +212,7 @@ export class UserService {
     }
     // 排序筛选
     if (sortBy && sortOrder) {
-      queryBuilder.addOrderBy(`uc.${sortBy}`, sortOrder);
+      applySafeOrderBy(queryBuilder, 'uc', sortBy, sortOrder);
     }
     const [list, total] = await queryBuilder
       .offset((pageNum - 1) * pageSize)
@@ -250,7 +250,7 @@ export class UserService {
     // 关键词筛选
     if (keyword) {
       queryBuilder.andWhere(
-        `su.email LIKE :keyword or su.nick_name LIKE :keyword`,
+        `(su.email LIKE :keyword OR su.nick_name LIKE :keyword)`,
         {
           keyword: `%${keyword}%`,
         },
@@ -258,7 +258,7 @@ export class UserService {
     }
     // 排序筛选
     if (sortBy && sortOrder) {
-      queryBuilder.addOrderBy(`ui.${sortBy}`, sortOrder);
+      applySafeOrderBy(queryBuilder, 'ui', sortBy, sortOrder);
     }
     const [list, total] = await queryBuilder
       .offset((pageNum - 1) * pageSize)
@@ -294,6 +294,7 @@ export class UserService {
   async updateEmail(user: IUserPayload, data: UpdateEmailDto) {
     // 验证码校验
     await this.validationService.valid('email', data.email, data.code);
+    await this.checkEmailExist(data.email);
     return await this.userRepository.update(user.id, {
       email: data.email,
     });

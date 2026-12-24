@@ -127,7 +127,8 @@ export class CoinService {
     const podInfo = await this.coinRepository.findOneBy({
       id: data.podId,
     });
-    if (!podInfo) throw new BadRequestException('产品信息不存在');
+    if (!podInfo || podInfo.status !== 1)
+      throw new BadRequestException('产品信息不存在');
     // 1.创建订单信息
     try {
       const outTradeNo = genSnId(user.id);
@@ -236,7 +237,9 @@ export class CoinService {
       const tradeResult = plainToInstance(AlipayNotifyDto, data, {
         excludeExtraneousValues: true,
       });
-      await this.paySuccessUpdateCoin(tradeResult);
+      if (tradeResult.tradeStatus === 'TRADE_SUCCESS') {
+        await this.paySuccessUpdateCoin(tradeResult);
+      }
     } else {
       this.logger.error('pay callback sign verify failed.');
     }
@@ -262,13 +265,16 @@ export class CoinService {
       await queryRunner.startTransaction();
       try {
         this.logger.log('update coin transaction');
-        this.logger.debug(
-          'coinTransaction => ' + JSON.stringify(coinTransaction),
+        // 原子领取订单，避免重复回调重复下发金币
+        const claimResult = await queryRunner.manager.update(
+          CoinTransactionEntity,
+          { outTradeNo, status: 0 },
+          { status: 1, paidTime: dayjs().toDate() },
         );
-        // 更新状态和支付时间
-        coinTransaction.status = 1;
-        coinTransaction.paidTime = dayjs().toDate();
-        await queryRunner.manager.save(coinTransaction);
+        if (claimResult.affected !== 1) {
+          await queryRunner.rollbackTransaction();
+          return;
+        }
         this.logger.log('update coin transaction done');
         // TODO 下发金币
         const userCoin = await this.userService.userCoinWithTransaction(

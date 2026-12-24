@@ -1,3 +1,4 @@
+import { applySafeOrderBy } from '@app/common';
 import {
   Injectable,
   Inject,
@@ -19,6 +20,7 @@ import {
   CloudProviderProductEntity,
   CloudDeployEntity,
 } from './entities';
+import { CertificateEntity } from '@app/modules/certificate/entities';
 import { NotificationService } from '@app/modules/notification/notification.service';
 // dtos
 import {
@@ -57,6 +59,8 @@ export class CloudService {
     private readonly cloudCertificateRepository: Repository<CloudCertificateEntity>,
     @InjectRepository(CloudDeployEntity)
     private readonly cloudDeployRepository: Repository<CloudDeployEntity>,
+    @InjectRepository(CertificateEntity)
+    private readonly certificateRepository: Repository<CertificateEntity>,
   ) {}
 
   /**
@@ -115,7 +119,7 @@ export class CloudService {
       .addSelect(['cpp']);
     // 排序筛选
     if (sortBy && sortOrder) {
-      queryBuilder.addOrderBy(`cp.${sortBy}`, sortOrder);
+      applySafeOrderBy(queryBuilder, 'cp', sortBy, sortOrder);
     }
     const [list, total] = await queryBuilder
       .offset((pageNum - 1) * pageSize)
@@ -152,19 +156,20 @@ export class CloudService {
       ]);
     // 关键词筛选
     if (keyword) {
-      queryBuilder.andWhere(`c.name LIKE :keyword or c.alias LIKE :keyword`, {
+      queryBuilder.andWhere(`(c.name LIKE :keyword OR c.alias LIKE :keyword)`, {
         keyword: `%${keyword}%`,
       });
     }
     // 排序筛选
     if (sortBy && sortOrder) {
-      queryBuilder.addOrderBy(`c.${sortBy}`, sortOrder);
+      applySafeOrderBy(queryBuilder, 'c', sortBy, sortOrder);
     }
-    console.log(queryBuilder.getSql());
     const [list, total] = await queryBuilder
       .offset((pageNum - 1) * pageSize)
       .limit(pageSize)
       .getManyAndCount();
+    // 列表不返回授权密钥
+    list.forEach((item) => delete item.accessJson);
     return {
       total,
       records: list,
@@ -183,6 +188,15 @@ export class CloudService {
       providerId: providerId,
     });
     if (!providerInfo) throw new BadRequestException('供应商数据错误');
+    // 校验关联证书归属当前用户
+    const uniqueCertificateIds = [...new Set(certificateIds)];
+    const certificates = await this.certificateRepository.find({
+      where: { id: In(uniqueCertificateIds), userId: user.id },
+      select: ['id'],
+    });
+    if (certificates.length !== uniqueCertificateIds.length) {
+      throw new BadRequestException('关联证书数据错误');
+    }
     // TODO 必要校验accessJson 是否正确,使用对应provider的sdk进行查询权限
     try {
       const cloudRepo = this.cloudRepository.create({
@@ -194,10 +208,10 @@ export class CloudService {
       const cloud = await this.cloudRepository.save(cloudRepo);
       this.logger.debug('cloud completed:' + JSON.stringify(cloud));
       // 写入关联表
-      const cloudCertificates = certificateIds.map((cid) => {
+      const cloudCertificates = certificates.map((certificate) => {
         return this.cloudCertificateRepository.create({
           cloudId: cloud.id,
-          certificateId: cid,
+          certificateId: certificate.id,
         });
       });
       // 批量写入
@@ -243,7 +257,6 @@ export class CloudService {
    * @param data
    */
   async update(user: IUserPayload, id: number, data: CloudInfoDto) {
-    console.log('data', data);
     const info = await this.cloudRepository.findOneBy({
       userId: user.id,
       id,
@@ -252,7 +265,6 @@ export class CloudService {
       const updateEntity = plainToInstance(CloudEntity, data, {
         excludeExtraneousValues: true,
       });
-      console.log('updateEntity', updateEntity);
       return await this.cloudRepository.update(info.id, updateEntity);
     }
     throw new BadRequestException('未找到该云资源数据');
@@ -358,6 +370,16 @@ export class CloudService {
    * @param cloudIds
    */
   async updateAssociatedForCertificate(certificate: any, cloudIds: any[]) {
+    if (!certificate?.userId) throw new BadRequestException('证书数据错误');
+    // 校验关联云资源归属当前用户
+    const uniqueCloudIds = [...new Set(cloudIds)];
+    const clouds = await this.cloudRepository.find({
+      where: { id: In(uniqueCloudIds), userId: certificate.userId },
+      select: ['id'],
+    });
+    if (clouds.length !== uniqueCloudIds.length) {
+      throw new BadRequestException('关联云资源数据错误');
+    }
     // 查询原来的
     const originalSource = await this.cloudCertificateRepository
       .createQueryBuilder()
@@ -445,7 +467,7 @@ export class CloudService {
 
     // 排序筛选
     if (sortBy && sortOrder) {
-      queryBuilder.addOrderBy(`cd.${sortBy}`, sortOrder);
+      applySafeOrderBy(queryBuilder, 'cd', sortBy, sortOrder);
     }
     const [list, total] = await queryBuilder
       .offset((pageNum - 1) * pageSize)
@@ -501,7 +523,7 @@ export class CloudService {
     // 关键词筛选
     if (keyword) {
       queryBuilder.andWhere(
-        `ccc.name LIKE :keyword or ccc.alias LIKE :keyword or ccc.domains LIKE :keyword`,
+        `(ccc.name LIKE :keyword OR ccc.alias LIKE :keyword OR ccc.domains LIKE :keyword)`,
         {
           keyword: `%${keyword}%`,
         },
@@ -515,7 +537,7 @@ export class CloudService {
     }
     // 排序筛选
     if (sortBy && sortOrder) {
-      queryBuilder.addOrderBy(`cd.${sortBy}`, sortOrder);
+      applySafeOrderBy(queryBuilder, 'cd', sortBy, sortOrder);
     }
     const [list, total] = await queryBuilder
       .offset((pageNum - 1) * pageSize)
@@ -544,9 +566,14 @@ export class CloudService {
       .leftJoinAndSelect('cc.certificate', 'ccc')
       .leftJoinAndSelect('ccc.latestValidVersion', 'cccl')
       .leftJoinAndSelect('cccl.detail', 'cccld')
-      .where({
-        cloudId: id,
-      })
+      .where(
+        'c.id = :cloudId and c.user_id = :userId and ccc.user_id = :userId and cc.status = :status',
+        {
+          cloudId: id,
+          userId: user.id,
+          status: 1,
+        },
+      )
       .select([
         'cc.id as id',
         'COALESCE(ccc.alias, ccc.name) as name',
@@ -584,7 +611,14 @@ export class CloudService {
       .leftJoinAndSelect('cc.certificate', 'ccc')
       .leftJoinAndSelect('ccc.latestValidVersion', 'cccl')
       .leftJoinAndSelect('cccl.detail', 'cccld')
-      .where('cc.certificateId = :certificateId', { certificateId })
+      .where(
+        'cc.certificateId = :certificateId and c.user_id = :userId and ccc.user_id = :userId and cc.status = :status',
+        {
+          certificateId,
+          userId: user.id,
+          status: 1,
+        },
+      )
       .andWhere({
         cloudId: In(cloudIds),
       })

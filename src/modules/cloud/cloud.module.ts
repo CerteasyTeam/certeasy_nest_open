@@ -12,6 +12,7 @@ import {
   CloudProviderProductEntity,
   CloudDeployEntity,
 } from './entities';
+import { CertificateEntity } from '@app/modules/certificate/entities';
 // processors
 import { CloudProcessor } from './processors';
 import { NotificationModule } from '@app/modules';
@@ -26,6 +27,7 @@ import { NotificationModule } from '@app/modules';
       CloudProviderProductEntity,
       CloudCertificateEntity,
       CloudDeployEntity,
+      CertificateEntity,
     ]),
     BullModule.registerQueue({
       name: 'cloud',

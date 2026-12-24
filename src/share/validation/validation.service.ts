@@ -11,7 +11,11 @@ import { Cache } from 'cache-manager';
 
 // @app
 import { randomNum } from '@app/utils';
-import { CAPTCHA_CACHE_PREFIX, DATE_FORMAT } from '@app/common';
+import {
+  CAPTCHA_CACHE_PREFIX,
+  consumeRateLimit,
+  DATE_FORMAT,
+} from '@app/common';
 import * as dayjs from 'dayjs';
 
 @Injectable()
@@ -30,11 +34,28 @@ export class ValidationService {
    * @param email
    * @param mock
    */
-  async send(scene: string, email: string, mock = false) {
-    // 前置校验频率
+  async send(scene: string, email: string, mock = false, ip?: string) {
+    const normalizedEmail = String(email || '')
+      .trim()
+      .toLowerCase();
     const valueTtl = this.configService.get<number>('captcha.value_ttl', 300);
+    const frequencyTtl = this.configService.get<number>(
+      'captcha.frequency_ttl',
+      60,
+    );
+    if (!mock) {
+      // 按 IP 限流，防止批量刷验证码邮件
+      await consumeRateLimit(
+        this.cacheManager,
+        'captcha-ip',
+        ip,
+        20,
+        15 * 60 * 1e3,
+      );
+    }
+    // 前置校验频率（发送前占位，避免并发绕过）
     const limitedFrequencyTime = await this.cacheManager.get(
-      CAPTCHA_CACHE_PREFIX + `frequency:${email}`,
+      CAPTCHA_CACHE_PREFIX + `frequency:${normalizedEmail}`,
     );
     if (limitedFrequencyTime) {
       // 计算间隔秒数
@@ -45,11 +66,16 @@ export class ValidationService {
         `验证码已发送，请等待${secondsLeft}秒后再重试`,
       );
     }
+    await this.cacheManager.set(
+      CAPTCHA_CACHE_PREFIX + `frequency:${normalizedEmail}`,
+      dayjs().add(frequencyTtl, 'second').format(DATE_FORMAT),
+      frequencyTtl * 1e3,
+    );
     // 1. 生成校验码
     const codeNum = randomNum(1001, 9999);
     // 2.记录缓存值
     await this.cacheManager.set(
-      CAPTCHA_CACHE_PREFIX + `${scene}:${email}`,
+      CAPTCHA_CACHE_PREFIX + `${scene}:${normalizedEmail}`,
       codeNum,
       valueTtl * 1e3,
     );
@@ -81,15 +107,26 @@ export class ValidationService {
    * @param code
    */
   async valid(scene: string, email: string, code: string) {
+    const normalizedEmail = String(email || '')
+      .trim()
+      .toLowerCase();
     // 1.验证码读取
     const codeNum = await this.cacheManager.get(
-      CAPTCHA_CACHE_PREFIX + `${scene}:${email}`,
+      CAPTCHA_CACHE_PREFIX + `${scene}:${normalizedEmail}`,
     );
-    // 2.比对验证码并删除
-    if (codeNum == code) {
+    // 2.比对验证码并删除（严格比对，避免 undefined == undefined 或类型隐式转换绕过）
+    if (
+      codeNum !== undefined &&
+      codeNum !== null &&
+      code !== undefined &&
+      code !== null &&
+      String(codeNum) === String(code)
+    ) {
       // 配置是否删除
       if (this.configService.get<number>('captcha.resolve_valid', 1)) {
-        await this.cacheManager.del(CAPTCHA_CACHE_PREFIX + `${scene}:${email}`);
+        await this.cacheManager.del(
+          CAPTCHA_CACHE_PREFIX + `${scene}:${normalizedEmail}`,
+        );
       }
       return true;
     }
@@ -102,22 +139,17 @@ export class ValidationService {
    */
   async commSendEmail(sendMailOptions: ISendMailOptions) {
     try {
-      this.logger.log(sendMailOptions, 'sendMailOptions');
-      const sentInfo = await this.mailerService.sendMail(sendMailOptions);
-      // 设置发送标识
-      const frequencyTtl = this.configService.get<number>(
-        'captcha.frequency_ttl',
-        60,
+      this.logger.log(
+        'sendMailOptions to: ' + sendMailOptions.to,
+        'sendMailOptions',
       );
-      await this.cacheManager.set(
-        CAPTCHA_CACHE_PREFIX + `frequency:${sendMailOptions.to}`,
-        dayjs().add(frequencyTtl, 'second').format(DATE_FORMAT),
-        frequencyTtl * 1e3,
-      );
-      return sentInfo;
+      return await this.mailerService.sendMail(sendMailOptions);
     } catch (error) {
+      await this.cacheManager.del(
+        CAPTCHA_CACHE_PREFIX + `frequency:${sendMailOptions.to}`,
+      );
       Logger.error(error, 'commSendEmail');
-      return error;
+      throw new BadRequestException('邮件发送错误，请稍后再试');
     }
   }
 }

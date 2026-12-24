@@ -30,7 +30,6 @@ export class QiniuProvider {
   private runtime: any;
 
   constructor(config: QiniuConfig) {
-    console.log('config', config);
     this.config = config;
     this.mac = new qiniu.auth.digest.Mac(config.accessKey, config.secretKey);
   }
